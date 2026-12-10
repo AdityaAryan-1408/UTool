@@ -115,7 +115,9 @@ export default function App() {
   }, [isLassoOpen]);
 
   return (
-    <div className={`relative w-screen h-screen overflow-hidden select-none ${showSimulator ? 'bg-[#000000]' : 'bg-transparent'}`}>
+    <div className="relative w-screen h-screen overflow-hidden select-none bg-[#07080B] text-slate-100">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_80%_80%_at_50%_-20%,rgba(214,166,60,0.10),rgba(7,8,11,0))]" />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-black/80 to-transparent" />
       {/* 1. Photorealistic Desktop Wallpaper Background (Browser Simulator Only) */}
       {showSimulator && (
         <>

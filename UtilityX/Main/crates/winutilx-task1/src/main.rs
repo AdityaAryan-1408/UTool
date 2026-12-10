@@ -181,19 +181,46 @@ const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const WM_HOTKEY: u32 = 0x0312;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotchEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl NotchEdge {
+    fn from_wire(value: &str) -> Self {
+        match value {
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Top,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct NotchRegionMetrics {
     width: f64,
     height: f64,
     radius: f64,
+    edge: NotchEdge,
+    attached: bool,
+    floating: bool,
+    is_full: bool,
 }
 
 static REGION_ANIMATION_ID: AtomicU64 = AtomicU64::new(0);
 static REGION_ANIMATION_FRAME: Mutex<()> = Mutex::new(());
 static CURRENT_NOTCH_REGION: Mutex<NotchRegionMetrics> = Mutex::new(NotchRegionMetrics {
-    width: 270.0,
-    height: 38.0,
-    radius: 16.0,
+    width: 420.0,
+    height: 40.0,
+    radius: 20.0,
+    edge: NotchEdge::Top,
+    attached: false,
+    floating: false,
+    is_full: false,
 });
 
 #[derive(serde::Serialize)]
@@ -436,32 +463,66 @@ fn set_display_brightness(value: u8) -> Result<u8, String> {
         .map_err(|_| "Windows did not confirm the brightness change.".into())
 }
 
-fn apply_notch_region(window: &tauri::WebviewWindow, width: f64, height: f64, bottom_radius: f64) {
+fn apply_notch_region(window: &tauri::WebviewWindow, metrics: NotchRegionMetrics) {
     let Ok(hwnd) = window.hwnd() else { return; };
     let scale = window.scale_factor().unwrap_or(1.0);
-    let window_width = window.inner_size().map(|size| size.width as i32).unwrap_or(1920);
-    let width = (width * scale).round().max(1.0) as i32;
-    let height = (height * scale).round().max(1.0) as i32;
-    let radius = (bottom_radius * scale).round().max(1.0) as i32;
-    let left = (window_width - width) / 2;
+    let window_size = window.inner_size().unwrap_or(tauri::PhysicalSize::new(1920, 1080));
+    let window_width = window_size.width as i32;
+    let window_height = window_size.height as i32;
+    let width = (metrics.width * scale).round().max(1.0) as i32;
+    let height = (metrics.height * scale).round().max(1.0) as i32;
+    let radius = (metrics.radius * scale).round().max(1.0) as i32;
+    let top_inset = if metrics.is_full {
+        (12.0 * scale).round() as i32
+    } else if metrics.floating {
+        (44.0 * scale).round() as i32
+    } else if metrics.attached {
+        0
+    } else {
+        (10.0 * scale).round() as i32
+    };
+    let side_inset = if metrics.is_full {
+        (16.0 * scale).round() as i32
+    } else if metrics.attached {
+        0
+    } else {
+        (12.0 * scale).round() as i32
+    };
+    let bottom_inset = if metrics.attached && !metrics.is_full {
+        0
+    } else {
+        (12.0 * scale).round() as i32
+    };
+    let (left, top) = match metrics.edge {
+        NotchEdge::Top => ((window_width - width) / 2, top_inset),
+        NotchEdge::Bottom => ((window_width - width) / 2, (window_height - height - bottom_inset).max(0)),
+        NotchEdge::Left => (side_inset, ((window_height - height) / 2).max(0)),
+        NotchEdge::Right => ((window_width - width - side_inset).max(0), ((window_height - height) / 2).max(0)),
+    };
     let right = left + width;
-    let corner = (radius * 2).min(height);
+    let bottom = top + height;
+    let corner = (radius * 2).min(width.min(height));
 
     unsafe {
-        // A round rectangle supplies the lower corners; the top strip fills its
-        // upper corners so the notch remains flush with the screen edge.
-        let rounded = CreateRoundRectRgn(left, 0, right, height + 1, radius * 2, radius * 2);
-        let top = CreateRectRgn(left, 0, right, corner);
+        let rounded = CreateRoundRectRgn(left, top, right, bottom + 1, radius * 2, radius * 2);
+        // Attached shapes flatten only the edge that touches the desktop bezel.
+        let attachment = match metrics.edge {
+            NotchEdge::Top => CreateRectRgn(left, top, right, top + corner),
+            NotchEdge::Bottom => CreateRectRgn(left, bottom - corner, right, bottom + 1),
+            NotchEdge::Left => CreateRectRgn(left, top, left + corner, bottom),
+            NotchEdge::Right => CreateRectRgn(right - corner, top, right + 1, bottom),
+        };
         let region = CreateRectRgn(0, 0, 0, 0);
-        if rounded.is_null() || top.is_null() || region.is_null() {
+        if rounded.is_null() || attachment.is_null() || region.is_null() {
             if !rounded.is_null() { DeleteObject(rounded as _); }
-            if !top.is_null() { DeleteObject(top as _); }
+            if !attachment.is_null() { DeleteObject(attachment as _); }
             if !region.is_null() { DeleteObject(region as _); }
             return;
         }
-        CombineRgn(region, rounded, top, RGN_OR);
+        if metrics.attached { CombineRgn(region, rounded, attachment, RGN_OR); }
+        else { CombineRgn(region, rounded, rounded, RGN_OR); }
         DeleteObject(rounded as _);
-        DeleteObject(top as _);
+        DeleteObject(attachment as _);
         if SetWindowRgn(hwnd.0, region, 0) == 0 {
             DeleteObject(region as _);
         }
@@ -490,24 +551,36 @@ fn notch_ease(progress: f64) -> f64 {
 }
 
 #[tauri::command]
-fn update_notch_stage(window: tauri::WebviewWindow, stage: String, width: f64, height: f64) {
+fn update_notch_stage(window: tauri::WebviewWindow, stage: String, width: f64, height: f64, edge: Option<String>, attached: Option<bool>, floating: Option<bool>) {
+    let parsed_edge = NotchEdge::from_wire(edge.as_deref().unwrap_or("top"));
+    let is_full = stage == "full";
     let target = NotchRegionMetrics {
-        width: width.clamp(80.0, 1600.0),
-        height: height.clamp(32.0, 1000.0),
-        radius: match stage.as_str() {
-            "full" => 28.0,
-            "hovered" => 20.0,
-            _ => 16.0,
+        width: width.clamp(28.0, 1600.0),
+        height: height.clamp(24.0, 1000.0),
+        radius: if is_full {
+            26.0
+        } else if matches!(parsed_edge, NotchEdge::Left | NotchEdge::Right) {
+            22.0
+        } else {
+            20.0
         },
+        edge: parsed_edge,
+        attached: attached.unwrap_or(false),
+        floating: floating.unwrap_or(false),
+        is_full,
     };
 
     let start = CURRENT_NOTCH_REGION
         .lock()
         .map(|current| *current)
-        .unwrap_or(NotchRegionMetrics { width: 270.0, height: 38.0, radius: 16.0 });
+        .unwrap_or(NotchRegionMetrics { width: 420.0, height: 40.0, radius: 20.0, edge: NotchEdge::Top, attached: false, floating: false, is_full: false });
     if (start.width - target.width).abs() < 0.5
         && (start.height - target.height).abs() < 0.5
         && (start.radius - target.radius).abs() < 0.5
+        && start.edge == target.edge
+        && start.attached == target.attached
+        && start.floating == target.floating
+        && start.is_full == target.is_full
     {
         return;
     }
@@ -528,11 +601,15 @@ fn update_notch_stage(window: tauri::WebviewWindow, stage: String, width: f64, h
                 width: start.width + (target.width - start.width) * eased,
                 height: start.height + (target.height - start.height) * eased,
                 radius: start.radius + (target.radius - start.radius) * eased,
+                edge: target.edge,
+                attached: target.attached,
+                floating: target.floating,
+                is_full: target.is_full,
             };
             if let Ok(mut region) = CURRENT_NOTCH_REGION.lock() {
                 *region = current;
             }
-            apply_notch_region(&window, current.width, current.height, current.radius);
+            apply_notch_region(&window, current);
 
             if progress >= 1.0 {
                 break;
@@ -696,7 +773,7 @@ fn set_fullscreen_overlay(window: tauri::WebviewWindow, enabled: bool) {
             }
         }
     } else if let Ok(current) = CURRENT_NOTCH_REGION.lock() {
-        apply_notch_region(&window, current.width, current.height, current.radius);
+        apply_notch_region(&window, *current);
     }
 }
 
@@ -732,7 +809,7 @@ fn main() {
                 let _ = window.set_position(LogicalPosition::new(x, y));
                 let _ = window.set_always_on_top(true);
                 let _ = window.set_skip_taskbar(true);
-                apply_notch_region(&window, 270.0, 38.0, 16.0);
+                apply_notch_region(&window, NotchRegionMetrics { width: 420.0, height: 40.0, radius: 20.0, edge: NotchEdge::Top, attached: false, floating: false, is_full: false });
                 start_fullscreen_autohide_watcher(window.clone());
 
                 let drop_window = window.clone();
@@ -742,9 +819,9 @@ fn main() {
                         tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Enter { .. }) => {
                             REGION_ANIMATION_ID.fetch_add(1, Ordering::AcqRel);
                             if let Ok(mut region) = CURRENT_NOTCH_REGION.lock() {
-                                *region = NotchRegionMetrics { width: 840.0, height: 430.0, radius: 28.0 };
+                                *region = NotchRegionMetrics { width: 940.0, height: 620.0, radius: 26.0, edge: NotchEdge::Top, attached: false, floating: false, is_full: true };
                             }
-                            apply_notch_region(&drop_window, 840.0, 430.0, 28.0);
+                            apply_notch_region(&drop_window, NotchRegionMetrics { width: 940.0, height: 620.0, radius: 26.0, edge: NotchEdge::Top, attached: false, floating: false, is_full: true });
                             let _ = drop_window.eval("window.dispatchEvent(new Event('ollumi-shelf-drag-enter'))");
                         }
                         tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {

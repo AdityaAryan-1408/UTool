@@ -2,6 +2,13 @@
 
 Last updated: 2026-10-31
 
+## 2026-11-25 V2 UI shell migration started
+
+- Created a source snapshot at `backups/ollumi-pre-v2-ui-20261125` before beginning the V2 interface migration. It preserves `UtilityX/Main` and this state record, excluding reproducible dependency and build-output directories.
+- Replaced the existing top-notch shell with the V2 visual system: the gold-accent glass surface, V2 navigation, responsive compact/expanded states, and preserved preference controls. Existing Tauri commands and current tab components remain active while each tab is migrated.
+- Added the first dedicated V2 tab: Overview. It uses existing native commands for real system statistics, Shelf inventory, and protected Clipboard history; no mock planner, goal, or timeline data was carried into the app. Overview's quick actions navigate to the established live tabs.
+- The V2 shell now uses an opaque in-region canvas rather than the previous transparent root surface. Dock layout controls recreate the preview's Top/Bottom/Left/Right positions, Micro/Compact/Standard/Expansive dimensions, and top floating-island option. Native hit-region handling now mirrors these shapes, preventing visual/click-area mismatches.
+
 ## 2026-10-31 Shelf security fixes and 0.1.1 release build
 
 - Removed recurring Shelf Scheduled Task creation and the `--utilityx-shelf-cleanup <path>` startup mode. Shelf expiry now runs best-effort at app startup and Shelf operations, with a process-wide cleanup mutex and the three-day retention policy unchanged.
@@ -148,49 +155,6 @@ The `spike-tauri-baseline` folder name is historical. Its React UI is the fronte
 - 2026-10-29: Audited first-run personal data and began Stage 2 rebrand. Clipboard history, Shelf files, and local wallpapers are stored per-user under Tauri app data and are not shipped as project fixtures; new installs start with empty histories and local libraries. Removed the hardcoded Aditya greeting fallback (blank name now shows only the time greeting). Rebranded the active app UI/window to Ollumi, introduced five accent presets and AMOLED/Frosted Glass surfaces, migrated existing frontend preferences from the prior WinUtilX/UtilityX localStorage keys, and standardized native/frontend events to `ollumi-*` with listeners that retain old event-name compatibility. Kept the Tauri identifier `com.winutilx.desktop` to preserve existing user data and the Shelf expiry task location across upgrades. `npm.cmd run build` and `cargo build` succeeded; runtime appearance verification pending.
 - 2026-10-29: Updated the Stats Memory gauge to follow the selected accent color. Added a compact personalized welcome hero to Today and increased the Today tab height to fit it. Frontend production and native builds succeeded; app remains stopped at the user's direction.
 - 2026-10-29: Applied the workspace `Icon.png` as the Windows executable icon and as the image beside the Today welcome hero. Frontend production and native builds succeeded; the app remains stopped.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

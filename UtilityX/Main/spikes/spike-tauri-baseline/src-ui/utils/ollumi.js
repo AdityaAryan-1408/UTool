@@ -1,4 +1,5 @@
 export const THEMES = [
+  { id: 'gold', label: 'Ollumi Gold', color: '#D6A63C', muted: 'rgba(214, 166, 60, 0.18)', glow: 'rgba(214, 166, 60, 0.35)', note: 'The V2 signature gold accent' },
   { id: 'neon-white', label: 'Luminary White', color: '#F5F7FF', muted: 'rgba(245, 247, 255, 0.15)', glow: 'rgba(245, 247, 255, 0.25)', note: 'Obsidian black with crisp white radiance' },
   { id: 'cyber-cyan', label: 'Electric Cyan', color: '#00F2FE', muted: 'rgba(0, 242, 254, 0.15)', glow: 'rgba(0, 242, 254, 0.35)', note: 'High-contrast neon glow for late-night focus' },
   { id: 'sunset-amber', label: 'Solar Amber', color: '#F59E0B', muted: 'rgba(245, 158, 11, 0.15)', glow: 'rgba(245, 158, 11, 0.30)', note: 'Warm golden tones for dusk and night light' },

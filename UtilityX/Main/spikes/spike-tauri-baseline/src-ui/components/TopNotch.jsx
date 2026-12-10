@@ -1,134 +1,187 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  ChevronDown, 
-  ChevronUp, 
-  Sliders, 
-  Calendar, 
-  Activity, 
-  Clipboard, 
-  Grid, 
-  Image as ImageIcon, 
-  Power,
-  Inbox,
-  Settings
-} from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Activity, BatteryCharging, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clipboard, Cpu, Flame, Grid2X2, Image as ImageIcon, Inbox, LayoutDashboard, MemoryStick, Power, Radio, Settings, SlidersHorizontal } from 'lucide-react';
 
 import OutwardEars from './notch/OutwardEars';
 import SettingsModal from './SettingsModal';
-import ControlsTab from './tabs/ControlsTab';
-import ShelfTab from './tabs/ShelfTab';
-import TodayTab from './tabs/TodayTab';
-import StatsTab from './tabs/StatsTab';
-import ClipboardTab from './tabs/ClipboardTab';
 import AppsTab from './tabs/AppsTab';
-import WallpaperTab from './tabs/WallpaperTab';
+import ClipboardTab from './tabs/ClipboardTab';
+import ControlsTab from './tabs/ControlsTab';
+import OverviewTab from './tabs/OverviewTab';
 import PowerTab from './tabs/PowerTab';
+import ShelfTab from './tabs/ShelfTab';
+import StatsTab from './tabs/StatsTab';
+import WallpaperTab from './tabs/WallpaperTab';
 import { invokeTauri, invokeTauriStrict } from '../utils/tauriBridge';
 import { getNotchGreeting } from '../utils/notchGreeting';
-import { THEMES, readPreference, writePreference, listenOllumiEvent, dispatchOllumiEvent } from '../utils/ollumi';
+import { dispatchOllumiEvent, listenOllumiEvent, readPreference, THEMES, writePreference } from '../utils/ollumi';
 
-// Apple-calibrated fluid cubic bezier curve: silky-smooth deceleration
-const TRANSITION_CONFIG = {
-  type: "tween",
-  duration: 0.24,
-  ease: [0.22, 1, 0.36, 1],
-};
+const TRANSITION = { type: 'tween', duration: 0.26, ease: [0.22, 1, 0.36, 1] };
 
-// Distinct dynamic heights per tab
-const TAB_HEIGHTS = {
-  controls: 490,
-  shelf: 430,     // Staged cards and drop zone
-  today: 560,
-  stats: 450,
-  clipboard: 460,
-  apps: 470,
-  wallpaper: 640,
-  power: 400,
-};
-
+// The V2 shell intentionally keeps the established tab components and their
+// Tauri bridge. Each tab can now be rebuilt behind this shared visual system.
 const TABS = [
-  { id: 'today', label: 'Today', icon: Calendar },
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'shelf', label: 'Shelf', icon: Inbox },
   { id: 'stats', label: 'Stats', icon: Activity },
   { id: 'clipboard', label: 'Clipboard', icon: Clipboard },
-  { id: 'apps', label: 'Apps', icon: Grid },
+  { id: 'apps', label: 'Apps', icon: Grid2X2 },
   { id: 'wallpaper', label: 'Wallpaper', icon: ImageIcon },
-  { id: 'controls', label: 'Controls', icon: Sliders },
+  { id: 'controls', label: 'Controls', icon: SlidersHorizontal },
   { id: 'power', label: 'Power', icon: Power },
 ];
 
-export default function TopNotch({ onSelectWallpaper, wallpaperIndex = 0, accent: wallpaperAccent, settingsRequest, onSettingsRequestHandled, pendingScreenshot, onClearPendingScreenshot }) {
-  // Stages: 'idle' | 'hovered' | 'full'
+const TAB_HEIGHTS = { overview: 620, shelf: 620, stats: 590, clipboard: 570, apps: 570, wallpaper: 640, controls: 570, power: 500 };
+
+function getAccent(themeId) {
+  const selected = THEMES.find((theme) => theme.id === themeId) || THEMES[0];
+  return {
+    name: selected.label,
+    primary: selected.color,
+    primaryLight: selected.color,
+    primaryDark: selected.color,
+    rgb: selected.color.match(/[\da-f]{2}/gi)?.slice(0, 3).map((part) => parseInt(part, 16)).join(', ') || '214, 166, 60',
+    bgAlpha: selected.muted,
+    borderAlpha: selected.glow,
+    activeText: '#090909',
+  };
+}
+
+export default function TopNotch({ onSelectWallpaper, wallpaperIndex = 0, settingsRequest, onSettingsRequestHandled, pendingScreenshot, onClearPendingScreenshot }) {
   const [stage, setStage] = useState('idle');
-  const [activeTab, setActiveTab] = useState('today');
-  const [displayName, setDisplayName] = useState(() => {
-    return readPreference('ollumi-display-name', ['winutilx-display-name'], '');
-  });
-  const [recentClipboardQueue, setRecentClipboardQueue] = useState([]);
-  const [clipboardQueueUntil, setClipboardQueueUntil] = useState(0);
-  const [queueClock, setQueueClock] = useState(Date.now());
+  const [activeTab, setActiveTab] = useState('overview');
+  const [displayName, setDisplayName] = useState(() => readPreference('ollumi-display-name', ['winutilx-display-name'], ''));
   const [accentTheme, setAccentTheme] = useState(() => {
-    const saved = readPreference('ollumi-accent-theme', ['winutilx-accent-theme'], 'neon-white');
+    const saved = readPreference('ollumi-v2-accent-theme', [], 'gold');
     return saved === 'neon' ? 'neon-white' : saved;
   });
-  const [surfaceMode, setSurfaceMode] = useState(() => readPreference('ollumi-surface-mode', [], 'amoled'));
+  const [surfaceMode, setSurfaceMode] = useState(() => readPreference('ollumi-v2-surface-mode', [], 'glass'));
+  const [dockEdge, setDockEdge] = useState(() => readPreference('ollumi-v2-dock-edge', [], 'top'));
+  const [sizePreset, setSizePreset] = useState(() => readPreference('ollumi-v2-size-preset', [], 'standard'));
+  const [floatingIsland, setFloatingIsland] = useState(() => readPreference('ollumi-v2-floating-island', [], 'false') === 'true');
+  const [isLayoutOpen, setIsLayoutOpen] = useState(false);
   const [hoverDetails, setHoverDetails] = useState(() => {
     try {
       const saved = JSON.parse(readPreference('ollumi-hover-details', ['winutilx-hover-details'], '["cpu","memory"]'));
       return Array.isArray(saved) ? saved.slice(0, 3) : ['cpu', 'memory'];
     } catch { return ['cpu', 'memory']; }
   });
+  const [telemetry, setTelemetry] = useState({ cpu_percent: 0, ram_mb: 0, battery_percent: 0, is_plugged: false });
+  const [systemMemoryGb, setSystemMemoryGb] = useState(null);
+  const [recentClipboardQueue, setRecentClipboardQueue] = useState([]);
+  const [clipboardQueueUntil, setClipboardQueueUntil] = useState(0);
+  const [clock, setClock] = useState(Date.now());
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState('hover');
+  const [isNotchHidden, setIsNotchHidden] = useState(false);
   const notchRef = useRef(null);
+
+  const accent = getAccent(accentTheme);
+  const greeting = getNotchGreeting(displayName);
+  const verticalDock = dockEdge === 'left' || dockEdge === 'right';
+  const floating = stage !== 'full' && dockEdge === 'top' && floatingIsland;
+  const attached = false;
+  const compactDimensions = verticalDock
+    ? ({ micro: [34, stage === 'hovered' ? 145 : 100], compact: [40, 200], standard: [42, 280], expansive: [44, 410] }[sizePreset] || [42, 280])
+    : ({ micro: [120, 28], compact: [230, 32], standard: [420, 40], expansive: [700, 44] }[sizePreset] || [420, 40]);
+  const fullWidth = typeof window !== 'undefined' ? Math.min(940, window.innerWidth - 32) : 940;
+  const targetWidth = stage === 'full'
+    ? fullWidth
+    : verticalDock
+      ? compactDimensions[0] + (stage === 'hovered' ? (sizePreset === 'expansive' ? 10 : sizePreset === 'micro' ? 4 : 8) : 0)
+      : stage === 'hovered'
+        ? ({ micro: 180, compact: 285, standard: 470, expansive: 820 }[sizePreset] || 470)
+        : compactDimensions[0];
+  const targetHeight = stage === 'full' ? (isSettingsOpen ? 510 : (TAB_HEIGHTS[activeTab] || 600)) : compactDimensions[1];
+  const borderRadius = stage === 'full' ? 26 : verticalDock ? 22 : 20;
+
+  const nowDate = new Date(clock);
+  const clockHours = String(nowDate.getHours()).padStart(2, '0');
+  const clockMinutes = String(nowDate.getMinutes()).padStart(2, '0');
+  const clockText = `${clockHours}:${clockMinutes}`;
+  const cpuVal = `${Math.round(telemetry.cpu_percent || 0)}%`;
+  const memGbNum = systemMemoryGb != null ? systemMemoryGb : (telemetry.ram_mb || 0) / 1024;
+  const memShortVal = memGbNum.toFixed(1);
+  const memFullVal = `${memShortVal}GB`;
+  const batVal = `${telemetry.battery_percent || 0}%`;
+
+  const hoverValues = {
+    cpu: `CPU ${cpuVal}`,
+    memory: `MEM ${memFullVal}`,
+    battery: `BAT ${batVal}`,
+    network: 'NET WI-FI',
+    clock: clockText,
+  };
+  const microMetricKey = hoverDetails[0] || 'cpu';
+  const microMetric = {
+    cpu: { tag: 'CPU', val: cpuVal, full: `CPU ${cpuVal}` },
+    memory: { tag: 'MEM', val: memShortVal, full: `MEM ${memFullVal}` },
+    battery: { tag: 'BAT', val: batVal, full: `BAT ${batVal}` },
+    network: { tag: 'NET', val: 'WI-FI', full: 'NET WI-FI' },
+    clock: { tag: 'CLK', val: clockText, full: clockText },
+  }[microMetricKey] || { tag: 'CPU', val: cpuVal, full: `CPU ${cpuVal}` };
+
+  const metricColumns = [
+    { tag: 'CPU', shortVal: cpuVal, fullVal: cpuVal, color: 'text-ollumi-gold', icon: Cpu },
+    { tag: 'MEM', shortVal: memShortVal, fullVal: memFullVal, color: 'text-blue-400', icon: MemoryStick },
+    { tag: 'BAT', shortVal: batVal, fullVal: batVal, color: 'text-emerald-400', icon: BatteryCharging },
+    { tag: 'NET', shortVal: 'WI-FI', fullVal: 'WI-FI', color: 'text-sky-400', icon: Radio },
+  ];
+  const visibleCount = sizePreset === 'compact' ? 2 : sizePreset === 'standard' ? 3 : 4;
+  const activeMetrics = metricColumns.slice(0, visibleCount);
+  const clipboardQueueVisible = clipboardQueueUntil > clock && recentClipboardQueue.length > 0;
+  const changeStage = (nextStage) => setStage(nextStage);
+
+  useEffect(() => writePreference('ollumi-v2-accent-theme', accentTheme), [accentTheme]);
+  useEffect(() => writePreference('ollumi-v2-surface-mode', surfaceMode), [surfaceMode]);
+  useEffect(() => writePreference('ollumi-v2-dock-edge', dockEdge), [dockEdge]);
+  useEffect(() => writePreference('ollumi-v2-size-preset', sizePreset), [sizePreset]);
+  useEffect(() => writePreference('ollumi-v2-floating-island', String(floatingIsland)), [floatingIsland]);
+  useEffect(() => writePreference('ollumi-hover-details', JSON.stringify(hoverDetails)), [hoverDetails]);
+  useEffect(() => writePreference('ollumi-display-name', displayName.trim()), [displayName]);
+
+  useEffect(() => {
+    const updateTelemetry = async () => {
+      const [next, stats] = await Promise.all([
+        invokeTauri('get_telemetry'),
+        invokeTauri('get_system_stats'),
+      ]);
+      if (next) setTelemetry(next);
+      if (stats && Number.isFinite(stats.memoryUsedBytes)) {
+        setSystemMemoryGb(stats.memoryUsedBytes / (1024 ** 3));
+      }
+    };
+    updateTelemetry();
+    const timer = window.setInterval(updateTelemetry, 3000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const refreshQueue = async (copiedNow = false) => {
       const history = await invokeTauri('clipboard_list_items');
       if (!Array.isArray(history)) return;
-      const copiedWithinMinute = history.filter((item) => Date.now() / 1000 - item.copiedAt < 60);
-      setRecentClipboardQueue(copiedWithinMinute.slice(-5));
+      const recent = history.filter((item) => Date.now() / 1000 - item.copiedAt < 60).slice(-5);
+      setRecentClipboardQueue(recent);
       if (copiedNow) setClipboardQueueUntil(Date.now() + 60_000);
-      else if (copiedWithinMinute.length) {
-        const newest = copiedWithinMinute[copiedWithinMinute.length - 1];
-        setClipboardQueueUntil(newest.copiedAt * 1000 + 60_000);
-      }
+      else if (recent.length) setClipboardQueueUntil(recent[recent.length - 1].copiedAt * 1000 + 60_000);
     };
-    const handleClipboardUpdate = () => refreshQueue(true);
     refreshQueue();
-    const unlisten = listenOllumiEvent('ollumi-clipboard-history-updated', handleClipboardUpdate);
-    const timer = window.setInterval(() => setQueueClock(Date.now()), 1000);
-    return () => {
-      unlisten();
-      window.clearInterval(timer);
-    };
+    const unlisten = listenOllumiEvent('ollumi-clipboard-history-updated', () => refreshQueue(true));
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => { unlisten(); window.clearInterval(timer); };
   }, []);
 
   useEffect(() => {
-    const openShelfForScreenshot = () => {
-      setActiveTab('shelf');
-      setStage('full');
-    };
-    return listenOllumiEvent('ollumi-screenshot-added', openShelfForScreenshot);
+    const openShelf = () => { setActiveTab('shelf'); changeStage('full'); };
+    const unlistenScreenshot = listenOllumiEvent('ollumi-screenshot-added', openShelf);
+    const unlistenDrop = listenOllumiEvent('ollumi-shelf-drag-enter', openShelf);
+    return () => { unlistenScreenshot(); unlistenDrop(); };
   }, []);
 
   useEffect(() => {
     invokeTauri('set_clipboard_focus_mode', { enabled: activeTab === 'clipboard' });
+    return () => invokeTauri('set_clipboard_focus_mode', { enabled: false });
   }, [activeTab]);
-
-  useEffect(() => {
-    const restoreClipboardFocusMode = () => {
-      invokeTauri('set_clipboard_focus_mode', { enabled: activeTab === 'clipboard' });
-    };
-    return listenOllumiEvent('ollumi-screen-capture-closed', restoreClipboardFocusMode);
-  }, [activeTab]);
-
-  useEffect(() => {
-    const openShelfForDrop = () => {
-      setActiveTab('shelf');
-      setStage('full');
-    };
-    return listenOllumiEvent('ollumi-shelf-drag-enter', openShelfForDrop);
-  }, []);
 
   useEffect(() => {
     if (activeTab !== 'shelf') return undefined;
@@ -136,83 +189,12 @@ export default function TopNotch({ onSelectWallpaper, wallpaperIndex = 0, accent
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'v') return;
       try {
         const count = await invokeTauriStrict('shelf_import_clipboard_files');
-        if (count > 0) {
-          dispatchOllumiEvent('ollumi-shelf-files-dropped', { count });
-        }
-      } catch (error) {
-        dispatchOllumiEvent('ollumi-shelf-drop-error', error?.message || String(error));
-      }
+        if (count > 0) dispatchOllumiEvent('ollumi-shelf-files-dropped', { count });
+      } catch (error) { dispatchOllumiEvent('ollumi-shelf-drop-error', error?.message || String(error)); }
     };
     window.addEventListener('keydown', importClipboardFiles);
     return () => window.removeEventListener('keydown', importClipboardFiles);
   }, [activeTab]);
-
-  // Live Windows telemetry from native backend
-  const [telemetry, setTelemetry] = useState({
-    cpu_percent: 0,
-    ram_mb: 0,
-    battery_percent: 0,
-    is_plugged: false,
-  });
-
-  const selectedTheme = THEMES.find((item) => item.id === accentTheme) || THEMES[0];
-  const accentColor = selectedTheme.color;
-  const accent = {
-    name: selectedTheme.label,
-    primary: selectedTheme.color,
-    primaryLight: selectedTheme.color,
-    primaryDark: selectedTheme.color,
-    rgb: selectedTheme.color.match(/[\da-f]{2}/gi)?.slice(0, 3).map((part) => parseInt(part, 16)).join(', ') || '245, 247, 255',
-    bgAlpha: selectedTheme.muted,
-    borderAlpha: selectedTheme.glow,
-    activeText: accentTheme === 'violet-aurora' ? '#FFFFFF' : '#000000',
-  };
-  const activeTextColor = accent.activeText;
-  const hoverMetricValues = {
-    cpu: `CPU ${telemetry.cpu_percent}%`,
-    memory: `MEM ${telemetry.ram_mb} MB`,
-    battery: `BAT ${telemetry.battery_percent}%`,
-    network: 'WI-FI',
-    clock: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-  };
-  const notchGreeting = getNotchGreeting(displayName);
-  const greetingWidth = Math.min(460, Math.max(270, 170 + notchGreeting.text.length * 5.5));
-  // Reserve room for the longest clock value plus the Open affordance.
-  const hoveredWidth = Math.min(492, 318 + hoverDetails.length * 58);
-  const clipboardQueueVisible = clipboardQueueUntil > queueClock && recentClipboardQueue.length > 0;
-  const newestClipboardItem = recentClipboardQueue[recentClipboardQueue.length - 1];
-
-  useEffect(() => {
-    writePreference('ollumi-accent-theme', accentTheme);
-  }, [accentTheme]);
-
-  useEffect(() => {
-    writePreference('ollumi-hover-details', JSON.stringify(hoverDetails));
-  }, [hoverDetails]);
-
-  useEffect(() => {
-    writePreference('ollumi-display-name', displayName.trim());
-  }, [displayName]);
-
-  useEffect(() => {
-    writePreference('ollumi-surface-mode', surfaceMode);
-  }, [surfaceMode]);
-
-  useEffect(() => {
-    const fetchTelemetry = async () => {
-      const data = await invokeTauri('get_telemetry');
-      if (data) {
-        setTelemetry(data);
-      }
-    };
-    fetchTelemetry();
-    const interval = setInterval(fetchTelemetry, 3000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsInitialSection, setSettingsInitialSection] = useState('hover');
-  const [isNotchHidden, setIsNotchHidden] = useState(false);
 
   useEffect(() => {
     if (!settingsRequest) return;
@@ -220,373 +202,315 @@ export default function TopNotch({ onSelectWallpaper, wallpaperIndex = 0, accent
     setIsSettingsOpen(true);
     changeStage('full');
     onSettingsRequestHandled?.();
-  }, [settingsRequest]);
-
-  const updateNativeNotchRegion = (nextStage) => {
-    const width = nextStage === 'full' ? 840 : nextStage === 'hovered' ? Math.max(hoveredWidth, greetingWidth) : greetingWidth;
-    const height = nextStage === 'full'
-      ? (isSettingsOpen ? 490 : (TAB_HEIGHTS[activeTab] || 450))
-      : 38;
-    invokeTauri('update_notch_stage', { stage: nextStage, width, height });
-  };
-
-  const changeStage = (newStage) => {
-    if (newStage === stage) return;
-    setStage(newStage);
-  };
+  }, [settingsRequest, onSettingsRequestHandled]);
 
   useLayoutEffect(() => {
-    updateNativeNotchRegion(stage);
-  }, [stage, activeTab, isSettingsOpen, hoverDetails, greetingWidth]);
+    invokeTauri('update_notch_stage', { stage, width: targetWidth, height: targetHeight, edge: dockEdge, attached, floating });
+  }, [stage, targetWidth, targetHeight, dockEdge, attached, floating]);
 
-  // Ctrl+Shift+H is the global hide/show shortcut registered by the native app.
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.ctrlKey && e.shiftKey && (e.key === 'H' || e.key === 'h')) {
-        e.preventDefault();
-        setIsNotchHidden((prev) => {
-          const next = !prev;
-          invokeTauri('toggle_notch_visibility');
-          return next;
-        });
+    const onKeyDown = (event) => {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'h') {
+        event.preventDefault();
+        setIsNotchHidden((hidden) => { invokeTauri('toggle_notch_visibility'); return !hidden; });
       }
-      if (e.key === 'Escape') {
-        if (isSettingsOpen) {
-          setIsSettingsOpen(false);
-        } else if (stage === 'full') {
-          changeStage('idle');
-        }
+      if (event.key === 'Escape') {
+        if (isSettingsOpen) setIsSettingsOpen(false);
+        else if (stage === 'full') changeStage('idle');
       }
     };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [isSettingsOpen, stage]);
 
-  // Close when clicking outside or when window blurs (focus shifts to background app)
   useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (stage === 'full' && !isSettingsOpen && notchRef.current && !notchRef.current.contains(e.target)) {
-        changeStage('idle');
-      }
+    const onClickOutside = (event) => {
+      if (stage === 'full' && !isSettingsOpen && notchRef.current && !notchRef.current.contains(event.target)) changeStage('idle');
     };
-
-    const handleBlur = () => {
-      if (activeTab === 'clipboard') {
-        invokeTauri('set_clipboard_focus_mode', { enabled: true });
-      }
-      if (stage === 'full' && !isSettingsOpen) {
-        changeStage('idle');
-      }
+    const onBlur = () => {
+      if (activeTab === 'clipboard') invokeTauri('set_clipboard_focus_mode', { enabled: true });
+      if (stage === 'full' && !isSettingsOpen) changeStage('idle');
     };
+    window.addEventListener('mousedown', onClickOutside);
+    window.addEventListener('blur', onBlur);
+    return () => { window.removeEventListener('mousedown', onClickOutside); window.removeEventListener('blur', onBlur); };
+  }, [activeTab, isSettingsOpen, stage]);
 
-    window.addEventListener('mousedown', handleClickOutside);
-    window.addEventListener('blur', handleBlur);
-    return () => {
-      window.removeEventListener('mousedown', handleClickOutside);
-      window.removeEventListener('blur', handleBlur);
-    };
-  }, [stage, isSettingsOpen, activeTab]);
+  const renderActiveTab = () => {
+    const tabProps = { accent, onCollapse: () => changeStage('idle') };
+    switch (activeTab) {
+      case 'overview': return <OverviewTab accent={accent} displayName={displayName} onNavigate={setActiveTab} />;
+      case 'shelf': return <ShelfTab {...tabProps} pendingScreenshot={pendingScreenshot} onClearPendingScreenshot={onClearPendingScreenshot} />;
+      case 'stats': return <StatsTab {...tabProps} telemetry={telemetry} />;
+      case 'clipboard': return <ClipboardTab {...tabProps} />;
+      case 'apps': return <AppsTab {...tabProps} />;
+      case 'wallpaper': return <WallpaperTab {...tabProps} activeIndex={wallpaperIndex} onSelectWallpaper={onSelectWallpaper} />;
+      case 'controls': return <ControlsTab {...tabProps} />;
+      case 'power': return <PowerTab {...tabProps} />;
+      default: return null;
+    }
+  };
 
-  // Current dynamic height and width of the notch
-  const targetWidth = stage === 'full' ? 840 : stage === 'hovered' ? Math.max(hoveredWidth, greetingWidth) : greetingWidth;
-
-  const targetHeight = stage === 'full' 
-    ? (isSettingsOpen ? 490 : (TAB_HEIGHTS[activeTab] || 450)) 
-    : 38;
-
-  const targetBottomRadius = stage === 'full' ? 28 : stage === 'hovered' ? 20 : 16;
+  const dockPosition = dockEdge === 'bottom'
+    ? { bottom: 12, left: '50%', transform: 'translateX(-50%)' }
+    : dockEdge === 'left'
+      ? { left: stage === 'full' ? 16 : 12, top: '50%', transform: 'translateY(-50%)' }
+      : dockEdge === 'right'
+        ? { right: stage === 'full' ? 16 : 12, top: '50%', transform: 'translateY(-50%)' }
+        : { top: stage === 'full' ? 12 : (floatingIsland ? 44 : 10), left: '50%', transform: 'translateX(-50%)' };
+  const ExpandIcon = dockEdge === 'bottom' ? ChevronUp : dockEdge === 'left' ? ChevronRight : dockEdge === 'right' ? ChevronLeft : ChevronDown;
+  const CollapseIcon = dockEdge === 'bottom' ? ChevronDown : dockEdge === 'left' ? ChevronLeft : dockEdge === 'right' ? ChevronRight : ChevronUp;
 
   if (isNotchHidden) {
-    return (
-      <div className="fixed top-0 left-0 right-0 z-50 flex justify-center pointer-events-none">
-        <motion.div
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          onClick={() => {
-            setIsNotchHidden(false);
-            invokeTauri('toggle_notch_visibility');
-          }}
-          className="mt-2 px-3.5 py-1 rounded-full bg-[#000000]/95 border border-[#F5F7FF]/25 text-[10px] text-[#F5F7FF] pointer-events-auto shadow-lg flex items-center gap-2 cursor-pointer hover:bg-[#111111] transition-colors"
-          title="Click to restore notch, or press Ctrl+Shift+H"
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-[#F5F7FF]" />
-          <span>Notch hidden · Press <kbd className="bg-white/10 px-1 py-0.5 rounded text-white">Ctrl+Shift+H</kbd> to restore</span>
-        </motion.div>
-      </div>
-    );
+    return <div className="fixed top-0 left-0 right-0 z-50 flex justify-center pointer-events-none">
+      <button type="button" onClick={() => { setIsNotchHidden(false); invokeTauri('toggle_notch_visibility'); }} className="pointer-events-auto mt-2 rounded-full border border-white/10 bg-[#111216]/95 px-4 py-1.5 text-[11px] text-slate-200 shadow-2xl backdrop-blur-xl">
+        Ollumi is hidden · press Ctrl+Shift+H to restore
+      </button>
+    </div>;
   }
 
-  return (
-    <div className="fixed top-0 left-0 right-0 z-50 flex justify-center pointer-events-none pt-0">
-      <motion.div
-        ref={notchRef}
-        animate={{
-          width: targetWidth,
-          height: targetHeight,
-          borderBottomLeftRadius: targetBottomRadius,
-          borderBottomRightRadius: targetBottomRadius,
-        }}
-        transition={TRANSITION_CONFIG}
-        style={{
-          transformOrigin: "top center",
-          backgroundColor: surfaceMode === 'glass' ? 'rgba(8, 8, 8, 0.82)' : '#000000',
-          background: surfaceMode === 'glass' ? 'rgba(8, 8, 8, 0.82)' : 'linear-gradient(180deg, #000000 0%, #000000 100%)',
-          backdropFilter: surfaceMode === 'glass' ? 'blur(24px) saturate(130%)' : 'none',
-          WebkitBackdropFilter: surfaceMode === 'glass' ? 'blur(24px) saturate(130%)' : 'none',
-          '--ui-white': selectedTheme.color,
-          '--ui-white-soft': selectedTheme.muted,
-          '--ui-white-line': selectedTheme.glow,
-          boxShadow: 'none',
-        }}
-        onMouseEnter={() => {
-          if (stage === 'idle') changeStage('hovered');
-        }}
-        onMouseLeave={() => {
-          if (stage === 'hovered') changeStage('idle');
-        }}
-        onClick={() => {
-          if (stage !== 'full') changeStage('full');
-        }}
-        className={`pointer-events-auto relative select-none border-t-0 border-x border-b border-white/10 ${
-          stage !== 'full' ? 'cursor-pointer' : ''
-        }`}
-      >
-        {/* OUTWARD CURVES (Ears) at Top-Left and Top-Right meeting Screen Bezel */}
-        <OutwardEars color="#000000" borderColor="rgba(255, 255, 255, 0.09)" size={18} />
+  return <div className="fixed inset-0 z-50 pointer-events-none">
+    <motion.div
+      ref={notchRef}
+      animate={{ width: targetWidth, height: targetHeight, borderRadius }}
+      transition={TRANSITION}
+      onMouseEnter={() => stage === 'idle' && changeStage('hovered')}
+      onMouseLeave={() => stage === 'hovered' && changeStage('idle')}
+      onClick={() => stage !== 'full' && changeStage('full')}
+      style={{ ...dockPosition, '--accent-color': accent.primary, '--accent-rgb': accent.rgb, '--accent-glow': accent.borderAlpha, '--accent-muted': accent.bgAlpha, background: surfaceMode === 'glass' ? 'rgba(16, 17, 21, 0.92)' : '#101114' }}
+      className={`pointer-events-auto fixed flex flex-col overflow-hidden border border-white/[0.08] shadow-glow-card backdrop-blur-3xl ${stage !== 'full' ? 'cursor-pointer' : ''}`}
+    >
+      <div className="pointer-events-none absolute inset-x-16 top-0 h-px" style={{ background: 'linear-gradient(90deg, transparent, var(--accent-color), transparent)', opacity: 0.72 }} />
 
-        {/* Dynamic Top Rim Glow with wallpaper-based accent */}
-        <div 
-          className="absolute top-0 left-0 right-0 h-[1px] pointer-events-none z-20"
-          style={{
-            background: `linear-gradient(90deg, transparent 0%, ${accentColor}60 50%, transparent 100%)`
-          }}
-        />
-
-        {/* Inner Content Shell (100% Solid Background & Cleanly Clipped Rounded Corners) */}
-        <div 
-          className="relative z-10 w-full h-full overflow-hidden"
-          style={{
-            borderBottomLeftRadius: targetBottomRadius,
-            borderBottomRightRadius: targetBottomRadius,
-            backgroundColor: surfaceMode === 'glass' ? 'rgba(8, 8, 8, 0.82)' : '#000000',
-            background: surfaceMode === 'glass' ? 'rgba(8, 8, 8, 0.82)' : 'linear-gradient(180deg, #000000 0%, #000000 100%)',
-            backdropFilter: surfaceMode === 'glass' ? 'blur(24px) saturate(130%)' : 'none',
-            WebkitBackdropFilter: surfaceMode === 'glass' ? 'blur(24px) saturate(130%)' : 'none',
-          }}
-        >
-          {/* ============================================================ */}
-          {/* 1 & 2. UNIFIED COMPACT NOTCH (Standby + Hover Telemetry/Media) */}
-          {/* Always mounted in DOM â€” never unmounts, never gets lost!      */}
-          {/* ============================================================ */}
-          <div
-            className={`absolute top-0 left-0 right-0 h-[38px] flex items-center justify-between px-3.5 select-none transition-opacity duration-150 z-10 ${
-              stage === 'full' ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
-            }`}
-          >
-            <div className="flex items-center gap-2 shrink-0">
-                  <span className="shrink-0 text-[15px] leading-none" aria-hidden="true">{notchGreeting.emoji}</span>
-                  <span className="whitespace-nowrap text-[11px] font-semibold tracking-[-0.02em] text-[#ECEDE7] shrink-0" title={notchGreeting.text}>{notchGreeting.text}</span>
-
-                  <div
-                    className={`flex items-center gap-2 pl-2 border-l border-white/10 min-w-0 shrink-0 overflow-hidden transition-[max-width,opacity,transform,padding] duration-200 ${
-                      stage === 'hovered'
-                        ? 'max-w-[250px] opacity-100 translate-x-0'
-                        : 'max-w-0 opacity-0 translate-x-1 pl-0 border-transparent pointer-events-none'
-                    }`}
-                  >
-                    {hoverDetails.map((detail, index) => (
-                      <React.Fragment key={detail}>
-                        {index > 0 && <span className="text-white/20 text-[9px]">·</span>}
-                        <span className="whitespace-nowrap text-[9px] font-medium tracking-[0.01em] text-[#A5ADA4]">{hoverMetricValues[detail]}</span>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Right Badge: Standby or Open Action */}
-                <div className="flex items-center shrink-0">
-                  {clipboardQueueVisible ? (
-                    <div className="flex items-center gap-1.5 min-w-0 text-slate-200" title={newestClipboardItem?.preview}>
-                      <Clipboard className="w-3.5 h-3.5 shrink-0" style={{ color: accentColor }} />
-                      <span className="text-[10px] font-mono shrink-0">{recentClipboardQueue.length}</span>
-                      <span className="text-[10px] truncate max-w-[86px]">{newestClipboardItem?.kind === 'image' ? 'Image' : newestClipboardItem?.preview}</span>
-                    </div>
-                  ) : stage === 'hovered' ? (
-                    <div
-                      className="flex items-center gap-1 font-semibold transition-all duration-150"
-                      style={{ color: accentColor }}
-                    >
-                      <span className="text-[10px]">Open</span>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </div>
-                  ) : (
-                    <div className={`flex items-center text-slate-400 ${stage === 'hovered' ? 'gap-1' : ''}`}>
-                      {stage === 'hovered' && <span className="text-[10px]">Open</span>}
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                    </div>
-                  )}
-                </div>
-          </div>
-
-          {/* ============================================================ */}
-          {/* 3. FULL EXPANDED DRAWER: Smooth CSS Fade & Fluid Layout      */}
-          {/* Always mounted in DOM â€” instant and immune to race conditions!*/}
-          {/* ============================================================ */}
-          <div
-            className={`w-full h-full p-5 flex flex-col justify-between pointer-events-auto bg-[#000000] overflow-hidden transition-[opacity,transform] duration-200 ${
-              stage === 'full' ? 'opacity-100 pointer-events-auto z-20 translate-y-0' : 'opacity-0 pointer-events-none z-0 -translate-y-1'
-            }`}
-            style={{ backgroundColor: surfaceMode === 'glass' ? 'rgba(8, 8, 8, 0.82)' : '#000000', backdropFilter: surfaceMode === 'glass' ? 'blur(24px) saturate(130%)' : 'none', WebkitBackdropFilter: surfaceMode === 'glass' ? 'blur(24px) saturate(130%)' : 'none' }}
-          >
-            {/* Top Tabs Bar */}
-            <div className="flex items-center justify-between pb-2.5 border-b border-white/10 shrink-0">
-              {/* Settings Icon on Top Left */}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSettingsInitialSection('hover');
-                  setIsSettingsOpen(true);
-                }}
-                title="Preferences & Hotkeys"
-                className="p-1.5 rounded-xl bg-slate-900/80 hover:bg-white/10 text-slate-400 hover:text-white transition-all cursor-pointer border border-white/5 flex items-center justify-center shrink-0"
-              >
-                <Settings className="w-3.5 h-3.5" />
-              </button>
-
-              <div className="flex items-center gap-1 bg-slate-900/80 p-1 rounded-full border border-white/5 relative">
-                {TABS.map((tab) => {
-                  const isActive = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
-                      style={isActive ? { color: activeTextColor } : {}}
-                      className={`relative px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer z-10 ${
-                        isActive ? 'font-bold' : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {isActive && (
-                        <motion.div
-                          layoutId="activeTabPill"
-                          transition={{ type: "spring", stiffness: 450, damping: 35 }}
-                          style={{ backgroundColor: accentColor }}
-                          className="absolute inset-0 rounded-full shadow-md -z-10"
-                        />
-                      )}
-                      <span>{tab.label}</span>
-                    </button>
-                  );
-                })}
+      <div className={`absolute inset-0 ${verticalDock ? 'flex flex-col items-center justify-between py-3 px-1 text-xs' : `flex items-center justify-between text-xs ${sizePreset === 'expansive' ? 'px-6' : 'px-3.5'}`} transition-opacity duration-150 ${stage === 'full' ? 'pointer-events-none opacity-0' : 'opacity-100'}`}>
+        {verticalDock ? (
+          <>
+            {/* Top: Status dot & Stacked Vertical Time */}
+            <div className="flex flex-col items-center gap-1.5 shrink-0 pt-0.5">
+              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-sm" />
+              <div className="flex flex-col items-center leading-none font-mono text-[11px] font-bold text-white tracking-tight mt-0.5">
+                <span>{clockHours}</span>
+                <span className="text-[7px] leading-none my-0.5" style={{ color: 'var(--accent-color)' }}>•</span>
+                <span>{clockMinutes}</span>
               </div>
-
-              {/* Close / Minimize Notch Button */}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  changeStage('idle');
-                }}
-                title="Minimize Notch (Esc)"
-                className="p-1.5 rounded-xl bg-slate-900/80 hover:bg-white/10 text-slate-400 hover:text-white transition-all cursor-pointer border border-white/5 flex items-center justify-center shrink-0"
-              >
-                <ChevronUp className="w-3.5 h-3.5" />
-              </button>
             </div>
 
-            {clipboardQueueVisible && (
-              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 shrink-0">
-                <Clipboard className="w-3.5 h-3.5 text-white/80 shrink-0" />
-                <span className="text-[10px] font-semibold text-white shrink-0">Recent copy queue</span>
-                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-                  {recentClipboardQueue.map((item, index) => (
-                    <span key={item.id} title={item.preview} className="flex items-center gap-1 min-w-0 px-2 py-0.5 rounded-md bg-black/30 text-[10px] text-slate-300">
-                      <span className="text-white/50">{index + 1}</span>
-                      <span className="truncate">{item.kind === 'image' ? 'Image' : item.preview}</span>
-                    </span>
+            {/* Middle: Telemetry scaled by sizePreset & hover */}
+            <div className="flex flex-col items-center my-auto w-full text-center">
+              {sizePreset === 'micro' ? (
+                stage === 'hovered' && (
+                  <div className="flex flex-col items-center leading-none font-mono py-1" style={{ color: 'var(--accent-color)' }}>
+                    <span className="text-[8px] uppercase text-slate-400 tracking-wider">{microMetric.tag}</span>
+                    <span className="text-[10.5px] font-bold mt-1">{microMetric.val}</span>
+                  </div>
+                )
+              ) : stage === 'hovered' ? (
+                <div className={`flex flex-col items-center my-auto ${sizePreset === 'expansive' ? 'gap-3.5' : sizePreset === 'standard' ? 'gap-2.5' : 'gap-2'}`}>
+                  {activeMetrics.map((item) => {
+                    const MetricIcon = item.icon;
+                    return (
+                      <div key={item.tag} className="flex flex-col items-center leading-none font-mono">
+                        <div className="flex items-center gap-1 text-slate-400 mb-0.5">
+                          {sizePreset !== 'compact' && <MetricIcon className="w-2.5 h-2.5 text-slate-400 shrink-0" />}
+                          <span className="text-[8px] font-semibold uppercase tracking-wider text-slate-400">{item.tag}</span>
+                        </div>
+                        <span className={`font-bold tracking-tight ${sizePreset === 'expansive' ? 'text-[11px]' : 'text-[10px]'} ${item.color}`}>{item.fullVal}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className={`flex flex-col items-center my-auto font-mono font-bold ${sizePreset === 'expansive' ? 'gap-5 text-[11px]' : sizePreset === 'standard' ? 'gap-4 text-[10.5px]' : 'gap-1.5 text-[10px]'}`}>
+                  {activeMetrics.map((item) => (
+                    <span key={item.tag} className={item.color}>{item.shortVal}</span>
                   ))}
                 </div>
-                <span className="text-[10px] font-mono text-slate-500 shrink-0">{Math.max(1, Math.ceil((clipboardQueueUntil - queueClock) / 1000))}s</span>
-              </div>
-            )}
-
-            {/* Tab Body View */}
-            <div className="flex-1 overflow-hidden py-2.5 min-h-0">
-              {activeTab === 'controls' && (
-                <ControlsTab 
-                  accent={accent}
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'shelf' && (
-                <ShelfTab 
-                  accent={accent}
-                  pendingScreenshot={pendingScreenshot}
-                  onClearPendingScreenshot={onClearPendingScreenshot}
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'today' && (
-                <TodayTab 
-                  accent={accent}
-                  displayName={displayName}
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'stats' && (
-                <StatsTab 
-                  telemetry={telemetry} 
-                  accent={accent}
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'clipboard' && (
-                <ClipboardTab 
-                  accent={accent}
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'apps' && (
-                <AppsTab 
-                  accent={accent}
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'wallpaper' && (
-                <WallpaperTab 
-                  activeIndex={wallpaperIndex}
-                  accent={accent}
-                  onSelectWallpaper={onSelectWallpaper} 
-                  onCollapse={() => changeStage('idle')} 
-                />
-              )}
-              {activeTab === 'power' && (
-                <PowerTab 
-                  accent={accent}
-                  onCollapse={() => changeStage('idle')} 
-                />
               )}
             </div>
+
+            {/* Bottom: Audio indicator (expansive) + Inward Expand Chevron */}
+            <div className="flex flex-col items-center gap-2 shrink-0 pb-0.5">
+              {sizePreset === 'expansive' && (
+                <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-white/5 border border-white/10">
+                  <Activity className="w-3.5 h-3.5 text-pink-400" />
+                </div>
+              )}
+              <div className="shrink-0 text-slate-400">
+                <ExpandIcon className="w-3 h-3" />
+              </div>
+            </div>
+          </>
+        ) : sizePreset === 'micro' ? (
+          <div className="flex items-center justify-between w-full font-mono text-[11px] font-bold">
+            <div className="flex items-center gap-1.5">
+              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-sm" />
+              <span className="text-white">{clockText}</span>
+            </div>
+            {stage === 'hovered' && (
+              <span className="text-[10px] font-mono font-semibold" style={{ color: 'var(--accent-color)' }}>
+                {microMetric.full}
+              </span>
+            )}
+            <div className="flex items-center text-slate-400 ml-1 shrink-0">
+              <ExpandIcon className="w-3 h-3" />
+            </div>
           </div>
-        </div>
-      </motion.div>
+        ) : sizePreset === 'compact' ? (
+          <div className="flex items-center justify-between w-full font-mono">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-sm" />
+              <span className="text-white font-semibold text-[11px]">{clockText}</span>
+            </div>
+            {stage === 'hovered' ? (
+              <div className="flex items-center gap-2 text-xs font-medium">
+                {activeMetrics.map((item, i) => (
+                  <React.Fragment key={item.tag}>
+                    {i > 0 && <span className="text-slate-600">•</span>}
+                    <span className={item.color}>
+                      <span className="text-[10px] text-slate-400 mr-1">{item.tag}</span>
+                      {item.fullVal}
+                    </span>
+                  </React.Fragment>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                {activeMetrics.map((item, i) => (
+                  <React.Fragment key={item.tag}>
+                    {i > 0 && <span className="text-slate-600">•</span>}
+                    <span className={item.color}>{item.shortVal}</span>
+                  </React.Fragment>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center text-slate-400 ml-1.5 shrink-0">
+              <ExpandIcon className="w-3 h-3" />
+            </div>
+          </div>
+        ) : sizePreset === 'standard' ? (
+          <>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-sm" />
+              <span className="font-mono text-white text-xs font-semibold tracking-tight">{clockText}</span>
+              {stage === 'idle' && (
+                <div className="flex items-center gap-1.5 pl-1.5 border-l border-white/10 text-slate-300 text-[11px] truncate max-w-[170px]">
+                  <span className="text-xs">{greeting.emoji}</span>
+                  <span className="truncate">{greeting.phrase}</span>
+                </div>
+              )}
+            </div>
+            <div className="flex items-center font-mono shrink-0">
+              {stage === 'hovered' ? (
+                <div className="flex items-center gap-2.5 text-[11px]">
+                  {activeMetrics.map((item, i) => (
+                    <React.Fragment key={item.tag}>
+                      {i > 0 && <span className="text-slate-600">•</span>}
+                      <span className={`${item.color} font-semibold`}>
+                        <span className="text-[9px] text-slate-400 mr-1">{item.tag}</span>
+                        {item.fullVal}
+                      </span>
+                    </React.Fragment>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-[11px] font-bold">
+                  {activeMetrics.map((item, i) => (
+                    <React.Fragment key={item.tag}>
+                      {i > 0 && <span className="text-slate-600">•</span>}
+                      <span className={item.color}>{item.shortVal}</span>
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center text-slate-400 shrink-0">
+              <ExpandIcon className="w-3 h-3" />
+            </div>
+          </>
+        ) : (
+          /* EXPANSIVE PRESET */
+          <>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-sm" />
+                <span className="font-mono text-white text-xs font-semibold tracking-tight">{clockText}</span>
+              </div>
+              <div className="flex items-center gap-1.5 pl-2 border-l border-white/10 text-xs text-slate-300 font-medium truncate max-w-[200px]">
+                <span>{greeting.emoji}</span>
+                <span className="truncate">{greeting.text}</span>
+              </div>
+            </div>
 
-      {/* Settings Modal */}
-      <SettingsModal 
-        isOpen={isSettingsOpen} 
-        onClose={() => setIsSettingsOpen(false)} 
-        accent={accent}
-        theme={accentTheme}
-        onThemeChange={setAccentTheme}
-        surfaceMode={surfaceMode}
-        onSurfaceModeChange={setSurfaceMode}
-        hoverDetails={hoverDetails}
-        onHoverDetailsChange={setHoverDetails}
-        displayName={displayName}
-        onDisplayNameChange={setDisplayName}
-        onReset={() => { setAccentTheme('neon-white'); setSurfaceMode('amoled'); setHoverDetails(['cpu', 'memory']); setDisplayName(''); }}
-        initialSection={settingsInitialSection}
-      />
-    </div>
-  );
+            <div className="flex items-center font-mono shrink-0">
+              {stage === 'hovered' ? (
+                <div className="flex items-center gap-3 text-[11px]">
+                  {activeMetrics.map((item, i) => {
+                    const MetricIcon = item.icon;
+                    return (
+                      <React.Fragment key={item.tag}>
+                        {i > 0 && <span className="text-slate-600">•</span>}
+                        <div className={`flex items-center gap-1 ${item.color} font-semibold`}>
+                          <MetricIcon className="w-3 h-3 shrink-0" />
+                          <span className="text-[9px] text-slate-400">{item.tag}</span>
+                          <span>{item.fullVal}</span>
+                        </div>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2.5 text-[11px] font-bold">
+                  {activeMetrics.map((item, i) => (
+                    <React.Fragment key={item.tag}>
+                      {i > 0 && <span className="text-slate-600">•</span>}
+                      <span className={item.color}>{item.shortVal}</span>
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className={`flex items-center gap-2 shrink-0 transition-all ${stage === 'hovered' ? 'ml-4' : 'ml-2'}`}>
+              {clipboardQueueVisible ? (
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-[11px] font-medium" style={{ color: 'var(--accent-color)' }}>
+                  <Clipboard className="w-3.5 h-3.5" />
+                  <span>{recentClipboardQueue.length} copied</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-200 font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span>Ready</span>
+                </div>
+              )}
+              <div className="flex items-center text-slate-400 pr-1 shrink-0">
+                <ExpandIcon className="w-3 h-3" />
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className={`flex h-full flex-col p-4 transition-opacity duration-200 ${stage === 'full' ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
+        <header className="flex shrink-0 items-center gap-3 border-b border-white/[0.07] pb-3">
+          <div className="flex shrink-0 items-center gap-1.5"><span className="flex h-7 w-7 items-center justify-center rounded-lg border" style={{ color: 'var(--accent-color)', backgroundColor: 'var(--accent-muted)', borderColor: 'var(--accent-glow)' }}><Flame className="h-4 w-4 fill-current" /></span><span className="text-xs font-bold uppercase tracking-[0.12em] text-white">Ollumi</span><sup className="-ml-1 self-start text-[8px] font-bold" style={{ color: 'var(--accent-color)' }}>V2</sup></div>
+          <nav className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" aria-label="Ollumi sections">
+            {TABS.map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return <button key={id} type="button" onClick={(event) => { event.stopPropagation(); setActiveTab(id); }} className={`relative flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs transition-colors ${active ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[0.06] hover:text-slate-200'}`}><Icon className="h-3.5 w-3.5" /><span>{label}</span>{active && <motion.span layoutId="v2-active-tab" className="absolute inset-x-2 bottom-0 h-0.5 rounded-full" style={{ backgroundColor: 'var(--accent-color)', boxShadow: '0 0 10px var(--accent-glow)' }} />}</button>;
+            })}
+          </nav>
+          <div className="flex shrink-0 items-center gap-1.5"><button type="button" onClick={(event) => { event.stopPropagation(); setIsLayoutOpen((open) => !open); }} title="Dock layout" className="rounded-xl border border-white/10 bg-white/[0.04] p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"><SlidersHorizontal className="h-3.5 w-3.5" /></button><button type="button" onClick={(event) => { event.stopPropagation(); setSettingsInitialSection('hover'); setIsSettingsOpen(true); }} title="Preferences" className="rounded-xl border border-white/10 bg-white/[0.04] p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"><Settings className="h-3.5 w-3.5" /></button><button type="button" onClick={(event) => { event.stopPropagation(); changeStage('idle'); }} title="Collapse" className="rounded-xl border border-white/10 bg-white/[0.04] p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"><CollapseIcon className="h-3.5 w-3.5" /></button></div>
+        </header>
+        {isLayoutOpen && <div className="absolute right-4 top-14 z-30 w-64 rounded-2xl border border-white/10 bg-[#151619]/[0.98] p-3 shadow-2xl backdrop-blur-3xl">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">Dock position</p><div className="mt-2 grid grid-cols-4 gap-1">{['top', 'bottom', 'left', 'right'].map((edge) => <button key={edge} type="button" onClick={() => setDockEdge(edge)} className={`rounded-lg py-1.5 text-[10px] capitalize ${dockEdge === edge ? 'text-black' : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'}`} style={dockEdge === edge ? { backgroundColor: accent.primary } : {}}>{edge}</button>)}</div>
+          <p className="mt-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">Notch scale</p><div className="mt-2 grid grid-cols-4 gap-1">{['micro', 'compact', 'standard', 'expansive'].map((size) => <button key={size} type="button" onClick={() => setSizePreset(size)} className={`rounded-lg py-1.5 text-[9px] capitalize ${sizePreset === size ? 'text-black' : 'bg-white/[0.05] text-slate-300 hover:bg-white/10'}`} style={sizePreset === size ? { backgroundColor: accent.primary } : {}}>{size}</button>)}</div>
+          {dockEdge === 'top' && <button type="button" onClick={() => setFloatingIsland((value) => !value)} className={`mt-3 w-full rounded-xl border px-2.5 py-2 text-left text-[10px] ${floatingIsland ? 'border-transparent text-black' : 'border-white/10 bg-white/[0.04] text-slate-300'}`} style={floatingIsland ? { backgroundColor: accent.primary } : {}}><span className="font-semibold">Floating island</span><span className="ml-1 text-white/70">{floatingIsland ? '44px below the bezel' : 'attached to the bezel'}</span></button>}
+        </div>}
+        {clipboardQueueVisible && <div className="mt-2 flex shrink-0 items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.035] px-3 py-1.5 text-[10px] text-slate-300"><Clipboard className="h-3.5 w-3.5" style={{ color: 'var(--accent-color)' }} /><span className="font-semibold">Recent copy queue</span><span className="min-w-0 flex-1 truncate text-slate-400">{recentClipboardQueue.map((item) => item.kind === 'image' ? 'Image' : item.preview).join(' · ')}</span><span className="font-mono text-slate-500">{Math.max(1, Math.ceil((clipboardQueueUntil - clock) / 1000))}s</span></div>}
+        <main className="min-h-0 flex-1 overflow-hidden pt-3">{renderActiveTab()}</main>
+        <div className="mt-2 flex shrink-0 justify-center"><div className="h-1 w-12 rounded-full bg-white/15" /></div>
+      </div>
+    </motion.div>
+    <AnimatePresence>{isSettingsOpen && <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} accent={accent} theme={accentTheme} onThemeChange={setAccentTheme} surfaceMode={surfaceMode} onSurfaceModeChange={setSurfaceMode} hoverDetails={hoverDetails} onHoverDetailsChange={setHoverDetails} displayName={displayName} onDisplayNameChange={setDisplayName} onReset={() => { setAccentTheme('gold'); setSurfaceMode('glass'); setHoverDetails(['cpu', 'memory']); setDisplayName(''); setDockEdge('top'); setSizePreset('standard'); setFloatingIsland(false); }} initialSection={settingsInitialSection} />}</AnimatePresence>
+  </div>;
 }
-
